@@ -1,0 +1,179 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Handstand</title>
+<style>
+body{margin:0 auto;max-width:520px;padding:16px;background:#1e2128;color:#e8eaf0;font:16px -apple-system,sans-serif}
+.card,details{background:#262a33;border-radius:12px;padding:12px;margin:10px 0}
+button,input,textarea{font:inherit;color:inherit;background:#3a4052;border:0;border-radius:8px;padding:8px 12px}
+textarea{width:100%;box-sizing:border-box}
+.row{display:flex;align-items:center;gap:10px;margin:8px 0}.row span{flex:1}
+input[type=checkbox]{width:24px;height:24px}
+progress{width:100%;accent-color:#4f8cff}
+.on{background:#c0562f}.main{background:#4f8cff;width:100%}
+.warn{background:#7a2e22;border-radius:12px;padding:12px;margin:10px 0}
+#timer{position:fixed;inset:0;background:#1e2128;display:none;flex-direction:column;align-items:center;justify-content:center;gap:20px;text-align:center}
+#big{font-size:90px;font-weight:700}
+</style>
+<h2 id="title">Handstand</h2>
+<details><summary>⚠️ Safety and technique</summary>
+<p><b>Throbbing, a full feeling or pressure behind the eyes: come down at once.</b></p>
+<p>Red dots come back or appear elsewhere: stop and see a doctor. Throbbing 3 days in a row at Phase 1: stop and get a blood pressure check. Cranky wrists: rest.</p>
+<p>Slow exhales, never hold your breath. Relaxed face and jaw. Push the floor away; end the set when the shoulders stop pushing. Stand up slowly.</p></details>
+<div id="app"></div>
+<details><summary>All 25 days</summary><div id="all"></div></details>
+<details><summary>Settings</summary>
+<div class="row"><span>Start date</span><input type="date" id="start"></div>
+<div class="row"><span id="sync">Not synced</span><button onclick="setCode()">Sync code</button></div>
+<button onclick="undo()">Undo last session</button></details>
+<div id="timer"><div id="what"></div><div id="big"></div><button id="now">Start without "go"</button><button onclick="stopTimer()">Close</button></div>
+<script>
+// ---- TWEAKS ----
+const LOUD = 0.25;      // how loud "go" must be (0 to 1). Lower = more sensitive
+const REST_SEC = 150;   // rest between handstand sets
+const LEAD = 3;         // countdown after "go"
+// ----------------
+const API = "https://firestore.googleapis.com/v1/projects/handstand-d7dd1/databases/(default)/documents/sync/";
+const KEY = "?key=AIzaSyAmtEO0DyizfH0Oz89c_D2Mn5J7HA_BH9Y";
+const HS = [5,5,5,8,8,10,0,10,10,10,12,12,15,0,15,15,15,18,18,20,0,20,20,10,20];
+const REST = [7,14,21], CARDIO = [2,5,9,12,16,19,24];
+const $ = id => document.getElementById(id);
+const iso = d => new Date(d - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+const add = (s,n) => { const d = new Date(s+"T12:00"); d.setDate(d.getDate()+n); return iso(d); };
+const today = () => iso(new Date());
+let S = {start:"2026-12-27", log:[], draft:{}, u:0};
+try { S = JSON.parse(localStorage.hs) } catch(e) {}
+let code = ""; try { code = localStorage.code || "" } catch(e) {}
+
+function steps(n){
+  const early = n<=3, sets = n<=13 ? 3 : 2;
+  const fs = early?15:20, pk = early?15 : n<=10?20 : n<=13?30 : 20;
+  const list = [["Wrist warm-up",1,0,"circles, gentle prying, light parallette weight (2 min)"],
+    ["Frogstand",sets,fs], ["Pike hold ("+(n<=6?"low step":"chair")+")",sets,pk]];
+  if(n<=13) list.push(["Wall walk to "+(n<=6?"hip":"chest")+" height",2,early?5:10]);
+  list.push(n==25 ? ["GOAL TEST",1,20,"one clean hold, up to 3 attempts"]
+    : ["Chest-to-wall handstand", n>=24?1:n>=22?2:3, HS[n-1]]);
+  list.push(["Face and eyelid check",1,0,"look for red dots or puffiness"]);
+  if(CARDIO.includes(n)) list.push(["Cardio",1,0,"10-15 min easy treadmill"]);
+  return list;
+}
+
+// which plan day comes next, and on what date
+function next(){
+  const L = S.log, last = L[L.length-1];
+  if(!last) return {n:1, date: S.start>today()? S.start : today()};
+  let n = last.n + 1;
+  const clean3 = L.length>=3 && L.slice(-3).every(e=>!e.throb && !e.dots);
+  if(last.throb){ const c = [...L].reverse().find(e=>!e.throb); n = c ? c.n : 1; }   // repeat previous level
+  else if((last.n==6 || last.n==13) && !clean3) n = last.n;                          // gate not passed
+  let date = add(last.date,1);
+  if(REST.includes(n)){ n++; date = add(date,1); }
+  return {n: Math.min(n,25), date: date>today()? date : today()};   // missed a day: plan shifts
+}
+
+function render(){
+  const {n,date} = next(), L = S.log, last = L[L.length-1];
+  const phase = n<=6?1 : n<=13?2 : n<=20?3 : 4, ends=[0,6,13,20,25], begins=[0,1,8,15,22];
+  let h = `Overall<progress max="25" value="${last?last.n:0}"></progress>
+    Phase ${phase}<progress max="${ends[phase]-begins[phase]+1}" value="${Math.max(0,n-begins[phase])}"></progress>`;
+  let c=0; for(let i=L.length-1;i>=0 && !L[i].throb && !L[i].dots;i--) c++;
+  h += `<div>${Math.min(c,3)} of 3 clean sessions in a row</div>`;
+  if(last && last.dots) h += `<div class="warn">STOP: red dots logged. See a doctor before training again. (Logged by mistake? Undo in Settings.)</div>`;
+  else if(L.length>=3 && L.slice(-3).every(e=>e.throb && e.n<=6)) h += `<div class="warn">Throbbing 3 sessions in a row: stop handstand work and get a blood pressure check.</div>`;
+  else {
+    if(last && last.throb) h += `<div class="warn">Throbbing last time: repeating the previous level.</div>`;
+    if(date>today()) h += `<div class="card">${REST.some(r=>r==last?.n+1)?"Rest day. ":""}Next: Day ${n} on ${date}.</div>`;
+    else {
+      if(S.draft.n!=n) S.draft = {n, done:{}, throb:{}, dots:null, notes:""};
+      const D = S.draft; let total=0, got=0, body="";
+      steps(n).forEach(([name,sets,sec,info],i)=>{
+        body += `<div class="card"><b>${name}</b> <small>${info||""}</small>`;
+        for(let s=0;s<sets;s++){
+          const id=i+"-"+s; total++; if(D.done[id]) got++;
+          body += `<div class="row"><input type="checkbox" ${D.done[id]?"checked":""} onchange="tick('${id}',this.checked)">
+            <span>${sec? `Set ${s+1}: ${sec} s` : "Done"}</span>${sec?`<button onclick="openTimer('${id}',${sec},${name.includes("hand")})">▶</button>`:""}</div>`;
+        }
+        if(name.startsWith("Face")) body += `Red dots? <button class="${D.dots===false?"main":""}" style="width:auto" onclick="dots(false)">No</button> <button class="${D.dots?"on":""}" onclick="dots(true)">Yes</button>`;
+        else if(sec) body += `<button class="${D.throb[i]?"on":""}" onclick="throb(${i})">Throbbing: ${D.throb[i]?"YES, stop":"no"}</button>`;
+        body += `</div>`;
+      });
+      h += `<h3>Day ${n} · Phase ${phase}</h3><progress max="${total}" value="${got}"></progress>${body}
+        <textarea placeholder="Notes" onchange="S.draft.notes=this.value;save()">${D.notes.replace(/</g,"&lt;")}</textarea>
+        <p><button class="main" onclick="finish(${got<total})">Finish session</button></p>`;
+    }
+  }
+  $("app").innerHTML = h;
+  let rows="", d=date, k=n;
+  L.forEach(e=> rows += `<div>✅ Day ${e.n} · ${e.date}${e.throb?" · throbbing":""}</div>`);
+  for(;k<=25;k++,d=add(d,1)) rows += `<div>Day ${k} · ${d} · ${REST.includes(k)?"REST":HS[k-1]+" s handstand"}${CARDIO.includes(k)?" · cardio":""}</div>`;
+  $("all").innerHTML = rows;
+  $("start").value = S.start;
+}
+
+function tick(id,v){ S.draft.done[id]=v; save(); render(); }
+function throb(i){ S.draft.throb[i]=!S.draft.throb[i]; save(); render(); }
+function dots(v){ S.draft.dots=v; save(); render(); }
+function finish(incomplete){
+  const D=S.draft, t=Object.values(D.throb).some(x=>x);
+  if(D.dots===null) return alert("Answer the face check first.");
+  if(incomplete && !t && !D.dots && !confirm("Some boxes are unticked. Finish anyway?")) return;
+  S.log.push({n:D.n, date:today(), throb:t, dots:D.dots, notes:D.notes});
+  S.draft={}; save(); render();
+}
+function undo(){ if(confirm("Remove the last finished session?")){ S.log.pop(); S.draft={}; save(); render(); } }
+$("start").onchange = e => { if(e.target.value){ S.start=e.target.value; save(); render(); } };
+
+// ---- sync ----
+function keep(){ try{ localStorage.hs = JSON.stringify(S) }catch(e){} }
+function save(){ S.u = Date.now(); keep(); push(); }
+async function push(){
+  if(!code) return;
+  try{
+    const r = await fetch(API+code+KEY,{method:"PATCH",body:JSON.stringify({fields:{data:{stringValue:JSON.stringify(S)}}})});
+    $("sync").textContent = r.ok ? "Synced ✓" : "Sync refused: check code and rules";
+  }catch(e){ $("sync").textContent = "Offline, saved on phone"; }
+}
+async function pull(){
+  if(!code) return;
+  try{
+    const r = await fetch(API+code+KEY,{cache:"no-store"});
+    if(r.ok){ const R = JSON.parse((await r.json()).fields.data.stringValue); if(R.u>S.u){ S=R; keep(); render(); } else push(); }
+    else if(r.status==404) push();
+    else $("sync").textContent = "Sync refused: check code and rules";
+  }catch(e){}
+}
+function setCode(){
+  const v = prompt("Your sync code", code);
+  if(v){ code=v.trim(); try{localStorage.code=code}catch(e){} pull(); }
+}
+
+// ---- timer, started by a loud "go" ----
+let ac, mic, loop, lock;
+function beep(f=880,len=.2){ const o=ac.createOscillator(); o.frequency.value=f; o.connect(ac.destination); o.start(); o.stop(ac.currentTime+len); }
+function quiet(){ mic?.getTracks().forEach(t=>t.stop()); mic=null; clearInterval(loop); }
+function stopTimer(){ quiet(); lock?.release(); $("timer").style.display="none"; }
+function count(sec,label,end){
+  quiet(); $("what").textContent=label; const stop=Date.now()+sec*1000;
+  const show=()=>{ const left=Math.ceil((stop-Date.now())/1000); $("big").textContent=Math.max(0,left); if(left<=0){ clearInterval(loop); end(); } };
+  show(); loop=setInterval(show,100);
+}
+async function openTimer(id,sec,rest){
+  ac = ac || new (window.AudioContext||window.webkitAudioContext)(); ac.resume();
+  $("timer").style.display="flex"; $("now").hidden=false;
+  navigator.wakeLock?.request("screen").then(l=>lock=l).catch(()=>{});
+  const go=()=>{ $("now").hidden=true; beep(); count(LEAD,"Get ready",()=>{ beep(1200,.4);
+    count(sec,"HOLD",()=>{ beep(600,1); tick(id,true); rest ? count(REST_SEC,"Rest",()=>{beep(); stopTimer()}) : setTimeout(stopTimer,1200); }); }); };
+  $("now").onclick=go;
+  quiet(); $("what").textContent='Say "go" loudly'; $("big").textContent=sec+" s";
+  try{
+    mic = await navigator.mediaDevices.getUserMedia({audio:true});
+    const a=ac.createAnalyser(); ac.createMediaStreamSource(mic).connect(a);
+    const buf=new Float32Array(a.fftSize);
+    clearInterval(loop);
+    loop=setInterval(()=>{ a.getFloatTimeDomainData(buf); if(buf.some(x=>Math.abs(x)>LOUD)) go(); },50);
+  }catch(e){ $("what").textContent="Mic not available: use the button"; }
+}
+render(); pull();
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ render(); pull(); } });
+</script>
